@@ -34,3 +34,5 @@ go.work.sum
 *.pem
 *.key
 *.ca
+
+requests

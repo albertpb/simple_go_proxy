@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+	"strings"
 
 	"github.com/elazarl/goproxy"
 	"github.com/joho/godotenv"
@@ -43,15 +46,35 @@ func main() {
 		proxyPort = "8080"
 	}
 
+	caCert, err := os.ReadFile("ca.pem")
+	if err != nil {
+		log.Fatal("Could not read ca.pem", err)
+	}
+
+	caKey, err := os.ReadFile("ca.key")
+	if err != nil {
+		log.Fatal("Could not read ca.key", err)
+	}
+
+	cert, err := parseCA(caCert, caKey)
+	if err != nil {
+		log.Fatal("Could not load cert", err)
+	}
+
 	os.MkdirAll("requests", 0755)
 
 	proxy := goproxy.NewProxyHttpServer()
 	proxy.Verbose = true
 
-	proxy.OnRequest().HandleConnect(goproxy.AlwaysMitm)
+	customCaMitm := &goproxy.ConnectAction{Action: goproxy.ConnectMitm, TLSConfig: goproxy.TLSConfigFromCA(cert)}
+	var customAlwaysMitm goproxy.FuncHttpsHandler = func(host string, ctx *goproxy.ProxyCtx) (*goproxy.ConnectAction, string) {
+		return customCaMitm, host
+	}
+
+	proxy.OnRequest().HandleConnect(customAlwaysMitm)
 
 	proxy.OnRequest().DoFunc(func(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
-		if req.URL.Host == targetDomain {
+		if hostMatches(req.URL.Hostname(), targetDomain) {
 			saveRequestToFile(req)
 		}
 		return req, nil
@@ -121,4 +144,23 @@ func sanitizeFilename(s string) string {
 		s = string(bytes.ReplaceAll([]byte(s), []byte(old), []byte(new)))
 	}
 	return s
+}
+
+func parseCA(caCert, caKey []byte) (*tls.Certificate, error) {
+	parsedCert, err := tls.X509KeyPair(caCert, caKey)
+	if err != nil {
+		return nil, err
+	}
+	if parsedCert.Leaf, err = x509.ParseCertificate(parsedCert.Certificate[0]); err != nil {
+		return nil, err
+	}
+	return &parsedCert, nil
+}
+
+func hostMatches(host, pattern string) bool {
+    if strings.HasPrefix(pattern, "*.") {
+        suffix := pattern[1:] // ".google.cl"
+        return strings.HasSuffix(host, suffix)
+    }
+    return host == pattern
 }
